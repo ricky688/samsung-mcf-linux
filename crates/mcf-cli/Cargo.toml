@@ -1,0 +1,20 @@
+[package]
+name = "mcf-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+hex = { workspace = true }
+mcf-clipboard = { path = "../mcf-clipboard" }
+mcf-cloud = { path = "../mcf-cloud" }
+mcf-proto = { path = "../mcf-proto" }
+mcf-storage = { path = "../mcf-storage" }
+mcf-transport = { path = "../mcf-transport" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

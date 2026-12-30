@@ -1,0 +1,24 @@
+[package]
+name = "mcf-transport"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+aes = "0.8"
+aes-gcm = "0.10"
+bluer = { version = "0.17", features = ["full"] }
+bytes = { workspace = true }
+cbc = { version = "0.1", features = ["alloc"] }
+futures = "0.3"
+hex = { workspace = true }
+mcf-cloud = { path = "../mcf-cloud" }
+mcf-proto = { path = "../mcf-proto" }
+mdns-sd = "0.13"
+p256 = { version = "0.13", features = ["ecdh"] }
+prost = { workspace = true }
+rand = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = "1"

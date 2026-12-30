@@ -1,0 +1,16 @@
+[Unit]
+Description=Samsung MCF Continue Apps Clipboard Daemon
+After=graphical-session.target bluetooth.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/samsung-mcf-linux/daemon.env
+ExecStart=/bin/sh -c 'exec %h/.local/bin/mcf-cli clipboard-daemon --transport "${MCF_TRANSPORT:-bt}" ${MCF_BT_PEERS}'
+Restart=on-failure
+RestartSec=5
+Nice=5
+MemoryMax=64M
+
+[Install]
+WantedBy=graphical-session.target

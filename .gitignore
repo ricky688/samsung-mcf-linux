@@ -1,0 +1,6 @@
+/target
+*.json
+!Cargo.json
+daemon.env
+research.md
+.DS_Store
