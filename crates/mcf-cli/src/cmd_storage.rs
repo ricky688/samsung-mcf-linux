@@ -98,43 +98,24 @@ async fn establish_bt_wifi_session(
         }
     }
 
-    // Wi-Fi Direct / P2P path: bring up (or reuse) concurrent Linux p2p-* group interface
-    // while keeping wlp* connected to the AP-isolated Wi-Fi, then open NT=12 P2P session.
-    info!("Starting concurrent Linux Wi-Fi Direct / P2P group discovery (NetworkManager)...");
-    let p2p_handle = tokio::task::spawn_blocking(|| {
-        NmP2pDriver.join_peer_group(None, Duration::from_secs(15))
-    })
-    .await
-    .context("P2P discovery task panicked")??;
-    info!(
-        iface = %p2p_handle.group_iface,
-        local_ip = %p2p_handle.local_ip,
-        subnet = %p2p_handle.subnet,
-        "Wi-Fi Direct / P2P group connected"
-    );
-
-    match establish_bt_network_session(
+    // Wi-Fi Direct / P2P path: first send ClientConnect(NT=12) with P2P NET_ARRAY
+    // so Galaxy McfDeviceSyncService wakes WifiP2pService and negotiates P2P GO/GC.
+    let (tcp, ctrl) = establish_bt_network_session(
         mac,
         local_id,
         config,
         tcp_port,
         NETWORK_TYPE_WIFI_P2P,
-        Some(&p2p_handle.group_iface),
+        None,
     )
-    .await
-    {
-        Ok((tcp, ctrl)) => Ok((
-            tcp,
-            StorageSessionGuard {
-                control: ctrl,
-                p2p: Some(p2p_handle),
-            },
-        )),
-        Err(e) => {
-            let _ = NmP2pDriver.teardown(&p2p_handle);
-            Err(e)
-        }
-    }
+    .await?;
+    Ok((
+        tcp,
+        StorageSessionGuard {
+            control: ctrl,
+            p2p: None,
+        },
+    ))
 }
 
 async fn establish_bt_network_session(

@@ -149,7 +149,12 @@ Mount your Galaxy phone or tablet's internal storage natively on Linux over Wi-F
 1. On your Galaxy phone/tablet, open **Settings -> Connected devices -> Storage share** and turn it **On**.
 2. Ensure your Linux PC and Galaxy device share a reachable subnet (either the same Wi-Fi network or your Galaxy phone's Mobile Hotspot).
 3. If your Linux firewall (`ufw` / `firewalld`) blocks random inbound TCP ports, either allow one TCP port (e.g. `sudo ufw allow 1764/tcp`) and pass `--tcp-port 1764`, or open an ephemeral port range.
-4. **No conflict with Copy & Paste**: When `samsung-mcf-clipboard.service` is running, `mcf-cli storage-status` and `storage-mount` automatically share its Bluetooth RFCOMM profile over `$XDG_RUNTIME_DIR/samsung-mcf.sock` (`0600`) — no need to stop the clipboard service.
+4. **Optional — Concurrent Wi-Fi Direct / P2P (for AP-isolated Wi-Fi)**: Samsung phones assign the Linux PC as Wi-Fi Direct Group Owner (`TR=31`), so run the one-time installer once to set up the isolated root helper (`/usr/local/libexec/samsung-mcf-p2p-go`), NetworkManager unmanaged rule, and `p2p-wl`-scoped UFW rules (requires `wpa_supplicant`, `iw`, and `dnsmasq`):
+	```sh
+	./scripts/install-p2p-go-helper.sh
+	```
+	This spawns a standalone no-D-Bus `wpa_supplicant` on a temporary virtual interface `p2p-wl` (2.4 GHz channel 6) with scoped DHCP (`192.168.49.1/24`), keeping your primary Wi-Fi connection intact.
+5. **No conflict with Copy & Paste**: When `samsung-mcf-clipboard.service` is running, `mcf-cli storage-status` and `storage-mount` automatically share its Bluetooth RFCOMM profile over `$XDG_RUNTIME_DIR/samsung-mcf.sock` (`0600`) — no need to stop the clipboard service.
 
 ### Usage
 

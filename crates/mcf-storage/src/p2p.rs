@@ -13,6 +13,8 @@ pub struct P2pGroupHandle {
     pub group_iface: String,
     pub local_ip: String,
     pub subnet: String,
+    pub mac: Option<String>,
+    pub ssid: Option<String>,
     pub peer_go_ip: Option<String>,
     pub nm_device_path: Option<String>,
 }
@@ -63,12 +65,14 @@ pub fn detect_p2p_device_mac() -> Option<String> {
     None
 }
 
-/// Builds an `ApInfo` advertising P2P availability (`NET_ARRAY`) for `ClientConnect(NT=13)`.
+/// Builds an `ApInfo` advertising P2P availability (`NET_ARRAY`) for `ClientConnect(NT=12, P2P)`.
 pub fn build_p2p_offer_ap_info(tcp_port: u16, role: i32) -> ApInfo {
     let p2p_mac = detect_p2p_device_mac();
     let avail = AvailableNetworkInfo {
-        net_type: Some("P2P".into()),
+        net_type: Some("p2p".into()),
+        id: p2p_mac.clone(),
         mac: p2p_mac.clone(),
+        frq: 2437,
         ..Default::default()
     };
     ApInfo {
@@ -125,7 +129,7 @@ pub fn detect_p2p_interface_ap_info(p2p_iface: &str, tcp_port: u16, role: i32) -
         .ok()
         .map(|m| m.trim().to_ascii_uppercase());
     let net_info = ApNetworkInfo {
-        net_type: Some("P2P".into()),
+        net_type: Some("p2p".into()),
         id: mac.clone(),
         ip: Some(ip.clone()),
         lpt: tcp_port,
@@ -250,6 +254,7 @@ impl WifiP2pDriver for NmP2pDriver {
             .output();
 
         let start = Instant::now();
+        let mut nm_connect_tried = false;
         while start.elapsed() < timeout {
             if let Some((iface, ip, subnet)) = Self::find_active_p2p_group_iface() {
                 info!(%iface, %ip, %subnet, "Active Linux Wi-Fi P2P group interface ready");
@@ -258,9 +263,50 @@ impl WifiP2pDriver for NmP2pDriver {
                     group_iface: iface,
                     local_ip: ip,
                     subnet,
+                    mac: None,
+                    ssid: None,
                     peer_go_ip: Some("192.168.49.1".into()),
                     nm_device_path: Some(dev_path),
                 });
+            }
+            if !nm_connect_tried {
+                if let Some(peer) = peer_p2p_mac {
+                    if start.elapsed() >= Duration::from_secs(1) {
+                        nm_connect_tried = true;
+                        let con_name = "samsung-mcf-p2p";
+                        let _ = Command::new("nmcli")
+                            .args(["connection", "delete", con_name])
+                            .output();
+                        let add = Command::new("nmcli")
+                            .args([
+                                "connection",
+                                "add",
+                                "type",
+                                "wifi-p2p",
+                                "ifname",
+                                "*",
+                                "con-name",
+                                con_name,
+                                "peer",
+                                peer,
+                                "connection.autoconnect",
+                                "no",
+                            ])
+                            .output();
+                        info!(%peer, ok = add.as_ref().map(|o| o.status.success()).unwrap_or(false), "Created temporary NetworkManager wifi-p2p profile");
+                        let up = Command::new("nmcli")
+                            .args(["--wait", "10", "connection", "up", con_name])
+                            .output();
+                        if let Ok(o) = up {
+                            info!(
+                                status = %o.status,
+                                stdout = %String::from_utf8_lossy(&o.stdout).trim(),
+                                stderr = %String::from_utf8_lossy(&o.stderr).trim(),
+                                "nmcli connection up samsung-mcf-p2p"
+                            );
+                        }
+                    }
+                }
             }
             debug!("Waiting for Linux Wi-Fi P2P group interface...");
             std::thread::sleep(Duration::from_millis(500));
@@ -295,10 +341,109 @@ impl WifiP2pDriver for NmP2pDriver {
         let status = Command::new("nmcli")
             .args(["device", "disconnect", &handle.p2p_dev])
             .status();
+        let _ = Command::new("nmcli")
+            .args(["connection", "delete", "samsung-mcf-p2p"])
+            .output();
         if let Err(e) = status {
             warn!(error = %e, "nmcli disconnect on P2P device failed");
         }
         Ok(())
+    }
+}
+
+/// Default path for the root-owned P2P Group Owner helper installed by
+/// `scripts/install-p2p-go-helper.sh`.
+pub const P2P_GO_HELPER_PATH: &str = "/usr/local/libexec/samsung-mcf-p2p-go";
+
+#[derive(Debug, serde::Deserialize)]
+struct GoHelperResp {
+    ok: bool,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    iface: Option<String>,
+    #[serde(default)]
+    ip: Option<String>,
+    #[serde(default)]
+    subnet: Option<String>,
+    #[serde(default)]
+    mac: Option<String>,
+    #[serde(default)]
+    ssid: Option<String>,
+}
+
+/// Linux Wi-Fi Direct Group Owner (GO) driver backed by `wpa_cli P2P_GROUP_ADD` + scoped `dnsmasq`
+/// via the minimal root helper `/usr/local/libexec/samsung-mcf-p2p-go`.
+/// Satisfies Samsung Android `McfDeviceSyncService`'s `TR=31 (GROUP_OWNER)` requirement.
+#[derive(Debug, Default)]
+pub struct WpaGoP2pDriver;
+
+impl WpaGoP2pDriver {
+    /// Starts a concurrent 5GHz P2P Group Owner (`192.168.49.1/24` + `WPS_PBC` + `dnsmasq`)
+    /// without disturbing the primary Wi-Fi STA (`wlp*`).
+    pub fn start_go(freq_mhz: i32) -> Result<P2pGroupHandle, StorageShareError> {
+        if !std::path::Path::new(P2P_GO_HELPER_PATH).exists() {
+            return Err(StorageShareError::Mount(format!(
+                "P2P GO helper not installed at {P2P_GO_HELPER_PATH} — run ./scripts/install-p2p-go-helper.sh once"
+            )));
+        }
+        let freq_arg = if freq_mhz > 0 {
+            freq_mhz.to_string()
+        } else {
+            "5200".to_string()
+        };
+        let out = Command::new("sudo")
+            .args(["-n", P2P_GO_HELPER_PATH, "start", &freq_arg])
+            .output()?;
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if !out.status.success() {
+            return Err(StorageShareError::Mount(format!(
+                "P2P GO helper failed ({}): {} {} (run ./scripts/install-p2p-go-helper.sh to grant passwordless sudo for {P2P_GO_HELPER_PATH})",
+                out.status, stdout, stderr
+            )));
+        }
+        let parsed: GoHelperResp = serde_json::from_str(&stdout).map_err(|e| {
+            StorageShareError::Mount(format!("invalid P2P GO helper JSON '{stdout}': {e}"))
+        })?;
+        if !parsed.ok {
+            return Err(StorageShareError::Mount(
+                parsed
+                    .error
+                    .unwrap_or_else(|| "P2P GO helper returned ok=false".into()),
+            ));
+        }
+        let group_iface = parsed.iface.unwrap_or_else(|| "p2p-go".into());
+        let local_ip = parsed.ip.unwrap_or_else(|| "192.168.49.1".into());
+        let subnet = parsed.subnet.unwrap_or_else(|| "192.168.49.0".into());
+        info!(
+            %group_iface,
+            %local_ip,
+            %subnet,
+            ssid = ?parsed.ssid,
+            mac = ?parsed.mac,
+            "Linux Wi-Fi Direct Group Owner (GO) ready"
+        );
+        Ok(P2pGroupHandle {
+            p2p_dev: "wpa_supplicant".into(),
+            group_iface,
+            local_ip,
+            subnet,
+            mac: parsed.mac.filter(|s| !s.is_empty()),
+            ssid: parsed.ssid.filter(|s| !s.is_empty()),
+            peer_go_ip: None,
+            nm_device_path: None,
+        })
+    }
+
+    /// Stops the P2P GO interface and scoped `dnsmasq` cleanly.
+    pub fn stop_go() {
+        if !std::path::Path::new(P2P_GO_HELPER_PATH).exists() {
+            return;
+        }
+        let _ = Command::new("sudo")
+            .args(["-n", P2P_GO_HELPER_PATH, "stop"])
+            .output();
     }
 }
 
@@ -313,7 +458,7 @@ mod tests {
         assert_eq!(ap.role, 32);
         let net_arr = ap.net_array.expect("NET_ARRAY should be populated");
         assert_eq!(net_arr.len(), 1);
-        assert_eq!(net_arr[0].net_type.as_deref(), Some("P2P"));
+        assert_eq!(net_arr[0].net_type.as_deref(), Some("p2p"));
     }
 
     #[test]

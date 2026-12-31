@@ -157,6 +157,23 @@ pub fn build_client_disconnect_command(app_id: u8) -> Command {
     }
 }
 
+/// Builds `HandlerId::Client (6)` `MakeCreateNetworkResponsePacket` (`[app_id, utf8_json...]`).
+pub fn build_create_network_response_command(
+    app_id: u8,
+    info: &CreateNetworkInfo,
+) -> Result<Command, StorageShareError> {
+    let json = serde_json::to_string(info)
+        .map_err(|e| StorageShareError::Protocol(format!("CreateNetworkInfo serialize: {e}")))?;
+    let mut payload = Vec::with_capacity(1 + json.len());
+    payload.push(app_id);
+    payload.extend_from_slice(json.as_bytes());
+    Ok(Command {
+        command_id: CLIENT_CMD_CREATE_NETWORK,
+        cmd_type: CommandType::Response as i32,
+        payload,
+    })
+}
+
 /// Builds `HandlerId::Client (6)` `MakeCreateNetworkRequestPacket` (`[app_id, utf8_json...]`).
 pub fn build_create_network_request_command(
     app_id: u8,

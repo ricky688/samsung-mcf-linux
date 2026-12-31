@@ -12,7 +12,8 @@ pub use continuity::{ContinuityTcpClient, TRAFFIC_TYPE_ENCRYPTED_TCP};
 pub use mount::{CifsMountDriver, GioMountDriver, MountDriver, MountHandle, MountMode};
 pub use p2p::{
     build_p2p_offer_ap_info, detect_nm_p2p_device, detect_p2p_device_mac,
-    detect_p2p_interface_ap_info, NmP2pDriver, P2pGroupHandle, WifiP2pDriver,
+    detect_p2p_interface_ap_info, NmP2pDriver, P2pGroupHandle, WifiP2pDriver, WpaGoP2pDriver,
+    P2P_GO_HELPER_PATH,
 };
 pub use protocol::{
     build_client_connect_command, build_client_connect_command_with_role,

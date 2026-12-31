@@ -6,12 +6,14 @@ use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tracing::{debug, info};
 
+use crate::p2p::{P2pGroupHandle, WpaGoP2pDriver};
 use crate::protocol::{
     build_client_connect_command, build_client_connect_command_with_role,
     build_client_disconnect_command, build_create_network_request_command,
-    build_simple_message_command, decode_simple_message, ApInfo, ApNetworkInfo, CreateNetworkInfo,
-    SmbCredentials, SmbCredentialsStatus, SmbServerStatus, StorageShareMessage, CLIENT_CMD_CONNECT,
-    CLIENT_CMD_CREATE_NETWORK, NETWORK_TOPOLOGY_MESH, NETWORK_TYPE_BT, NETWORK_TYPE_WIFI_LAN,
+    build_create_network_response_command, build_simple_message_command, decode_simple_message,
+    ApInfo, ApNetworkInfo, CreateNetworkInfo, SmbCredentials, SmbCredentialsStatus,
+    SmbServerStatus, StorageShareMessage, CLIENT_CMD_CONNECT, CLIENT_CMD_CREATE_NETWORK,
+    NETWORK_ROLE_GROUP_OWNER, NETWORK_TOPOLOGY_MESH, NETWORK_TYPE_BT, NETWORK_TYPE_WIFI_LAN,
     STORAGE_SHARE_APP_ID,
 };
 
@@ -38,6 +40,8 @@ pub struct StorageShareClient<S> {
     local_device_id: String,
     next_seq: i32,
     next_msg_id: u8,
+    started_p2p_go: bool,
+    active_p2p_go: Option<P2pGroupHandle>,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> StorageShareClient<S> {
@@ -47,6 +51,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> StorageShareClient<S> {
             local_device_id: local_device_id.into(),
             next_seq: 1,
             next_msg_id: 1,
+            started_p2p_go: false,
+            active_p2p_go: None,
         }
     }
 
@@ -80,7 +86,41 @@ impl<S: AsyncRead + AsyncWrite + Unpin> StorageShareClient<S> {
         role: u8,
         ap_info: &ApInfo,
     ) -> Result<Option<ApInfo>, StorageShareError> {
-        let extra = serde_json::to_string(ap_info)
+        let mut effective_ap = ap_info.clone();
+        let is_p2p_offer = effective_ap
+            .net_array
+            .as_ref()
+            .is_some_and(|arr| arr.iter().any(|n| n.net_type.as_deref() == Some("p2p")));
+        if is_p2p_offer && self.active_p2p_go.is_none() {
+            let req_freq = effective_ap
+                .net_array
+                .as_ref()
+                .and_then(|arr| arr.first())
+                .map(|n| n.frq)
+                .filter(|&f| f > 0)
+                .unwrap_or(5200);
+            let go_handle =
+                tokio::task::spawn_blocking(move || WpaGoP2pDriver::start_go(req_freq))
+                    .await
+                    .map_err(|e| {
+                        StorageShareError::Protocol(format!("P2P GO task panicked: {e}"))
+                    })??;
+            self.started_p2p_go = true;
+            if let Some(ref mac) = go_handle.mac {
+                effective_ap.id = Some(mac.clone());
+                if let Some(ref mut arr) = effective_ap.net_array {
+                    for n in arr.iter_mut() {
+                        if n.net_type.as_deref() == Some("p2p") {
+                            n.mac = Some(mac.clone());
+                            n.id = Some(mac.clone());
+                        }
+                    }
+                }
+            }
+            self.active_p2p_go = Some(go_handle);
+        }
+
+        let extra = serde_json::to_string(&effective_ap)
             .map_err(|e| StorageShareError::Protocol(format!("APInfo serialize failed: {e}")))?;
         info!(
             app_id = STORAGE_SHARE_APP_ID,
@@ -138,7 +178,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> StorageShareClient<S> {
     }
 
     async fn wait_client_connect_response(&mut self) -> Result<Option<ApInfo>, StorageShareError> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
         loop {
             let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
             if rem.is_zero() {
@@ -147,6 +187,53 @@ impl<S: AsyncRead + AsyncWrite + Unpin> StorageShareClient<S> {
             let (pkt, reply) = tokio::time::timeout(rem, self.conn.recv_command())
                 .await
                 .map_err(|_| StorageShareError::Timeout)??;
+            if pkt.handler_id == HandlerId::Client as i32
+                && reply.command_id == CLIENT_CMD_CREATE_NETWORK
+                && reply.cmd_type == mcf_proto::CommandType::Request as i32
+            {
+                let raw = if reply.payload.len() > 1 {
+                    String::from_utf8_lossy(&reply.payload[1..]).into_owned()
+                } else {
+                    String::new()
+                };
+                info!(
+                    payload_len = reply.payload.len(),
+                    raw = %raw,
+                    "Received ClientCreateNetwork Request (C=5, T=1) from Galaxy phone"
+                );
+                let peer_req = serde_json::from_str::<CreateNetworkInfo>(&raw).ok();
+                let frq = peer_req.as_ref().map(|r| r.frq).unwrap_or(5200);
+
+                // Reuse our already-running P2P GO (whose p2p_device_address matches C=1, T=1),
+                // or start one on demand if not pre-started.
+                let go_handle = if let Some(existing) = self.active_p2p_go.clone() {
+                    existing
+                } else {
+                    let h = tokio::task::spawn_blocking(move || WpaGoP2pDriver::start_go(frq))
+                        .await
+                        .map_err(|e| {
+                            StorageShareError::Protocol(format!("P2P GO task panicked: {e}"))
+                        })??;
+                    self.started_p2p_go = true;
+                    self.active_p2p_go = Some(h.clone());
+                    h
+                };
+
+                let resp_info = CreateNetworkInfo {
+                    net_type: Some("p2p".into()),
+                    ip: Some(go_handle.local_ip),
+                    subnet: Some(go_handle.subnet),
+                    mac: go_handle.mac.or_else(crate::p2p::detect_p2p_device_mac),
+                    ssid: go_handle.ssid,
+                    frq: 2437,
+                    role: Some(NETWORK_ROLE_GROUP_OWNER as i32),
+                    ..Default::default()
+                };
+                let resp_cmd =
+                    build_create_network_response_command(STORAGE_SHARE_APP_ID, &resp_info)?;
+                info!(?resp_info, "Sending ClientCreateNetwork Response (C=5, T=2) with P2P GO IP");
+                self.send_client_cmd(&resp_cmd).await?;
+            }
             if pkt.handler_id == HandlerId::Client as i32
                 && reply.command_id == CLIENT_CMD_CONNECT
                 && reply.cmd_type == mcf_proto::CommandType::Response as i32
@@ -288,6 +375,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> StorageShareClient<S> {
         let disc = build_client_disconnect_command(STORAGE_SHARE_APP_ID);
         let _ = self.send_client_cmd(&disc).await;
         self.conn.shutdown().await;
+        if self.started_p2p_go {
+            tokio::task::spawn_blocking(WpaGoP2pDriver::stop_go).await.ok();
+        }
         Ok(())
     }
 
