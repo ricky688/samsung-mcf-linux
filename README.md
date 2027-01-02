@@ -9,19 +9,19 @@ Works **100% natively with Samsung Galaxy phones and tablets** (zero third-party
 ## Features
 
 - **Pure-Linux Offline Key Bundle**: Uses `~/.config/samsung-mcf-linux/keys.json` (`0600`) with 5 rotating monthly `UserAesKey`s (~5 months offline validity); daily clipboard and Storage Share operation is **100% offline** with no background OAuth polling.
-- **Bidirectional Pure-Bluetooth & Hybrid Clipboard**:
+- **Bidirectional Pure-Bluetooth & Hybrid Clipboard (Text, HTML & Screenshots/Images)**:
 	- `--transport hybrid` *(default)*: Uses mDNS/TCP on normal Wi-Fi and falls back seamlessly to Bluetooth RFCOMM + BLE `0x0075` on isolated networks.
-	- `--transport bt`: Pure Bluetooth only (zero mDNS/LAN sockets).
+	- `--transport bt`: Pure Bluetooth control channel (zero mDNS/LAN sockets for text/HTML); automatically brings up an encrypted Phase 2 TCP Data Channel (LAN or concurrent Wi-Fi Direct P2P) on demand for screenshots and copied image files (`image/png`, `image/jpeg`, `image/webp`, or single image files from `text/uri-list`).
 	- `--transport lan`: LAN mDNS/TCP only (no Bluetooth radio).
 - **Native Wireless Storage Share (`galaxy-storage`)**:
 	- One-command wireless mount (`galaxy-storage`) using rootless `gio mount smb://...` (or `--mount-mode cifs`).
 	- Shares the running clipboard daemon's BlueZ RFCOMM via `$XDG_RUNTIME_DIR/samsung-mcf.sock` — no need to stop the clipboard service.
 	- Auto-detects the active Wi-Fi/Hotspot interface (ignoring VPN `tun`/`wg` routes) and supports concurrent **Wi-Fi Direct / P2P** (`--p2p`) via `NetworkManager`.
 - **Lightweight & Low-Power on Both Devices**:
-	- Event-driven Wayland clipboard watcher (`wl-paste --type text --watch`, **0.0% idle CPU**, ~10 MB RSS).
+	- Event-driven Wayland clipboard watcher (`wl-paste --watch`, **0.0% idle CPU**, ~10 MB RSS).
 	- On-demand RFCOMM sessions (`3A622E58-C035-4A26-928C-5601DDE7C657`) torn down immediately after clip transfer.
 	- Burst-only BLE `0x0075` advertising (max 10s, cancelled early on peer fetch).
-	- Plain-text extraction for mobile web HTML copies.
+	- Plain-text extraction for mobile web HTML copies and automatic JPEG/WebP → PNG normalization (via `magick` or `ffmpeg`) so pasted phone photos work in every Wayland/X11 app.
 
 ## Workspace Layout
 

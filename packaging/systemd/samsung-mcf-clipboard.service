@@ -10,7 +10,7 @@ ExecStart=/bin/sh -c 'exec %h/.local/bin/mcf-cli clipboard-daemon --transport "$
 Restart=on-failure
 RestartSec=5
 Nice=5
-MemoryMax=64M
+MemoryMax=512M
 
 [Install]
 WantedBy=graphical-session.target

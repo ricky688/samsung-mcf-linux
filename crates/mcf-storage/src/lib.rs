@@ -18,7 +18,7 @@ pub use p2p::{
 pub use protocol::{
     build_client_connect_command, build_client_connect_command_with_role,
     build_client_disconnect_command, build_create_network_request_command,
-    build_simple_message_command, decode_simple_message, ApInfo, ApNetworkInfo,
+    build_create_network_response_command, build_simple_message_command, decode_simple_message, ApInfo, ApNetworkInfo,
     AvailableNetworkInfo, CreateNetworkInfo, SmbCredentials, SmbCredentialsStatus,
     SmbServerStatus, StorageShareMessage, CLIENT_CMD_CONNECT, CLIENT_CMD_CREATE_NETWORK,
     CLIENT_CMD_DISCONNECT, CLIENT_CMD_SIMPLE_MESSAGE, NETWORK_ROLE_GROUP_CLIENT,

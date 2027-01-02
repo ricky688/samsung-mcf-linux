@@ -41,6 +41,10 @@ pub struct ApInfo {
     pub array: Option<Vec<ApNetworkInfo>>,
     #[serde(rename = "NET_ARRAY", skip_serializing_if = "Option::is_none")]
     pub net_array: Option<Vec<AvailableNetworkInfo>>,
+    #[serde(rename = "CN", skip_serializing_if = "Option::is_none")]
+    pub channel_name: Option<String>,
+    #[serde(rename = "HI", skip_serializing_if = "Option::is_none")]
+    pub handler_id: Option<i32>,
 }
 
 /// `MCFCommons.Models.Network.AvailableNetworkInfo` entry inside `APInfo.NET_ARRAY`.

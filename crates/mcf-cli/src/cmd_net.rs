@@ -284,6 +284,7 @@ pub async fn run_clipboard_daemon(
                             &remote.to_string(),
                             DEFAULT_RFCOMM_IDLE_SECS,
                             Some(&bundle.user_fingerprint),
+                            config.clone(),
                             log_actions,
                         )
                         .await;
@@ -324,6 +325,7 @@ pub async fn run_clipboard_daemon(
                                     &label,
                                     DEFAULT_RFCOMM_IDLE_SECS,
                                     Some(&bundle.user_fingerprint),
+                                    config.clone(),
                                     log_actions,
                                 )
                                 .await;
@@ -441,6 +443,7 @@ pub async fn run_clipboard_daemon(
                                                                 peer_mac,
                                                                 5,
                                                                 Some(&bundle.user_fingerprint),
+                                                                config.clone(),
                                                                 log_actions,
                                                             )
                                                             .await;
@@ -605,6 +608,19 @@ fn log_actions(actions: &[ClipboardAction]) {
                     clip_id,
                     expected_size, "Remote clip exceeds 20 KiB inline limit (Phase 2 TCP_DATA)"
                 );
+            }
+            ClipboardAction::RemoteImageAvailable { clip_id, contract } => {
+                info!(
+                    clip_id,
+                    files = contract.files.len(),
+                    "Remote image clip metadata received (initiating Phase 2 data channel)"
+                );
+            }
+            ClipboardAction::OpenChannelRequested { clip_id } => {
+                info!(clip_id, "Peer requested OpenChannel (6) for local image clip");
+            }
+            ClipboardAction::OpenChannelResponded { result } => {
+                info!(?result, "Peer responded to OpenChannel (6)");
             }
         }
     }

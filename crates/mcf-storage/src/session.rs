@@ -517,6 +517,7 @@ pub fn detect_local_wifi_ap_info(tcp_port: u16, role: i32) -> ApInfo {
         role,
         array: Some(vec![net_info]),
         net_array: None,
+        ..Default::default()
     }
 }
 

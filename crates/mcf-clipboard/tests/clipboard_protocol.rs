@@ -206,3 +206,101 @@ async fn end_to_end_authenticated_tcp_and_ble_ext_adv_sync() {
     );
     srv_task.await.unwrap();
 }
+
+
+#[tokio::test]
+async fn phase2_image_metadata_and_encrypted_data_channel_roundtrip() {
+    use mcf_proto::AuthType;
+    use mcf_transport::{AuthConfig, McfConnection};
+
+    let key = [0x9Au8; 32];
+    let sender_mac = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+    let receiver_mac = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
+
+    let mut sender_engine =
+        ClipboardEngine::new("11:22:33:44:55:66", MockClipboardBackend::default());
+    let sample_png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x42, 0x99];
+    let (ble_handler, _notify) = sender_engine
+        .on_local_copy(ClipboardContent::Image {
+            mime: "image/png".into(),
+            file_name: "screenshot.png".into(),
+            bytes: sample_png.clone(),
+        })
+        .unwrap();
+    assert_eq!(ble_handler.clip_data_type, CopyPasteClipDataType::Uri);
+
+    let mut recv_engine =
+        ClipboardEngine::new("AA:BB:CC:DD:EE:FF", MockClipboardBackend::default());
+    let meta_req = recv_engine.on_remote_ble_event(&ble_handler).unwrap();
+    let sender_actions = sender_engine.handle_command(&meta_req).unwrap();
+    let ClipboardAction::SendCommand(meta_resp) = &sender_actions[0] else {
+        panic!("expected SendCommand");
+    };
+    let recv_actions = recv_engine.handle_command(meta_resp).unwrap();
+    let ClipboardAction::RemoteImageAvailable { clip_id, contract } = &recv_actions[0] else {
+        panic!("expected RemoteImageAvailable, got {:?}", recv_actions);
+    };
+    assert_eq!(contract.files[0].file_name, "screenshot.png");
+
+    let srv_cfg = AuthConfig {
+        local_bt_mac: receiver_mac,
+        user_aes_key: key,
+        auth_type: AuthType::Account,
+        scpm_revision: 1,
+        member_id: None,
+        support_tcp_keep: false,
+    };
+    let cli_cfg = AuthConfig {
+        local_bt_mac: sender_mac,
+        user_aes_key: key,
+        auth_type: AuthType::Account,
+        scpm_revision: 1,
+        member_id: None,
+        support_tcp_keep: false,
+    };
+
+    let (s_a, s_b) = tokio::io::duplex(65536);
+    let (mut conn_down, mut conn_up) = tokio::try_join!(
+        McfConnection::accept_with_stream(s_a, srv_cfg, |_| true),
+        McfConnection::connect_with_stream(s_b, cli_cfg, |_| true),
+    )
+    .unwrap();
+
+    let uri = contract.files[0].original_uri.clone();
+    let clip_id_val = *clip_id;
+    let png_for_up = sample_png.clone();
+    let uri_for_up = uri.clone();
+    let up_task = tokio::spawn(async move {
+        mcf_clipboard::upload_file_over_data_channel(
+            &mut conn_up,
+            clip_id_val,
+            &uri_for_up,
+            "screenshot.png",
+            &png_for_up,
+        )
+        .await
+        .unwrap();
+    });
+    let downloaded = mcf_clipboard::download_file_over_data_channel(
+        &mut conn_down,
+        clip_id_val,
+        &uri,
+        sample_png.len(),
+    )
+    .await
+    .unwrap();
+    up_task.await.unwrap();
+
+    assert_eq!(downloaded, sample_png);
+    recv_engine
+        .apply_remote_image(&contract.files[0].file_name, downloaded)
+        .unwrap();
+    assert_eq!(
+        recv_engine.backend().get_content().unwrap(),
+        Some(ClipboardContent::Image {
+            mime: "image/png".into(),
+            file_name: "screenshot.png".into(),
+            bytes: sample_png,
+        })
+    );
+}

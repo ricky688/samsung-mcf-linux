@@ -56,6 +56,38 @@ impl McfConnection<TcpStream> {
         Self::connect_with_stream(stream, config, allowed_peer).await
     }
 
+    /// Connects to a peer's TCP Data Channel (`AuthCommand.channel = [channel_name]`).
+    pub async fn connect_data_channel<F>(
+        addr: SocketAddr,
+        config: AuthConfig,
+        channel_name: String,
+        allowed_peer: F,
+    ) -> Result<Self, TransportError>
+    where
+        F: Fn(&[u8; 6]) -> bool,
+    {
+        let stream = TcpStream::connect(addr).await?;
+        let mut conn = Self {
+            stream,
+            read_buf: BytesMut::with_capacity(4096),
+            auth: AuthSession::with_channels(config, vec![channel_name]),
+        };
+        let init_pkt = conn.auth.initiate()?;
+        conn.write_delimited(&init_pkt).await?;
+
+        let reply_pkt: CommandPacket = conn.read_delimited().await?;
+        let step = conn.auth.handle_packet(&reply_pkt, allowed_peer)?;
+        if let Some(final_pkt) = step.reply {
+            conn.write_delimited(&final_pkt).await?;
+        }
+        if conn.auth.status() != AuthStatus::Authenticated {
+            return Err(TransportError::AuthFailed(
+                "data channel handshake did not complete".into(),
+            ));
+        }
+        Ok(conn)
+    }
+
     /// Accepts an incoming `TcpStream` and completes the 3-way ECDH `AuthHandler` handshake as responder.
     pub async fn accept_and_auth<F>(
         stream: TcpStream,

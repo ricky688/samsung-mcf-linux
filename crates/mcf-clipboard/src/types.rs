@@ -13,6 +13,17 @@ pub const EVENT_CONTEXT_DATA_TYPE: u8 = 0x02;
 /// `EventCxtHandlerId.COPY_PASTE = 0x02` (also `HandlerId::CopyPaste = 2`).
 pub const COPY_PASTE_HANDLER_ID: u8 = 0x02;
 
+/// `ClipboardSessionTask::get_SessionHandlerId() = 102` (`ClientConnect` appId for CopyPaste Wi-Fi/P2P data channel).
+pub const COPY_PASTE_SESSION_APP_ID: u8 = 102;
+
+/// `WindowsMCFCore.MCFCore.Connectivity.Common.Communication.DATA_CHANNEL_REQUEST = 2` (on `HandlerId::Communication = 100`).
+pub const COMM_CMD_DATA_CHANNEL_REQUEST: i32 = 2;
+
+/// `MCFCommons.Constants.Continuity.CopyPasteCommonResultCode`
+pub const COMMON_RESULT_SUCCESS: u8 = 0x00;
+pub const COMMON_RESULT_FILE_FOUND: u8 = 0x10;
+pub const COMMON_RESULT_FILE_NOT_FOUND: u8 = 0x11;
+
 #[derive(Debug, Error)]
 pub enum ClipboardError {
     #[error("invalid CopyPasteCommand value: {0}")]

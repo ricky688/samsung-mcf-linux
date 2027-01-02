@@ -1,4 +1,5 @@
 mod cmd_bt;
+mod cmd_clip_media;
 mod cmd_keys;
 mod cmd_login;
 mod cmd_net;

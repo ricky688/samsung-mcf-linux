@@ -3,9 +3,9 @@ use std::time::{Duration, Instant};
 use mcf_proto::{Command, CommandType};
 use tracing::{debug, warn};
 
-use crate::backend::{ClipboardBackend, ClipboardContent};
+use crate::backend::{image_mime_for_file_name, ClipboardBackend, ClipboardContent};
 use crate::ble_ltv::CopyPasteHandler;
-use crate::contract::{ClipboardSyncDataContract, TYPE_HTML, TYPE_TEXT};
+use crate::contract::{ClipboardSyncDataContract, TYPE_HTML, TYPE_IMAGE, TYPE_TEXT};
 use crate::types::{
     ClipboardError, CopyPasteClipDataType, CopyPasteCommand, CopyPasteFlag, CopyPasteResultCode,
     CLIP_VALIDITY_MS, EXCEED_THRESHOLD_BYTES,
@@ -18,6 +18,8 @@ pub struct LocalClipEntry {
     pub clip_type: CopyPasteClipDataType,
     pub contract: ClipboardSyncDataContract,
     pub gzip_metadata: Vec<u8>,
+    /// Raw bytes for `CopyPasteClipDataType::Image` (`(original_uri, file_name, bytes)`).
+    pub image_payload: Option<(String, String, Vec<u8>)>,
     pub created_at: Instant,
 }
 
@@ -51,6 +53,15 @@ pub enum ClipboardAction {
     },
     /// Remote clip metadata is `>= 20 KiB` and requires Phase 2 `OPEN_CHANNEL` / `TCP_DATA`.
     RemoteNeedsDownload { clip_id: u8, expected_size: u64 },
+    /// Remote clip is `TYPE_IMAGE` and requires Phase 2 `OPEN_CHANNEL` + TCP Data Channel download.
+    RemoteImageAvailable {
+        clip_id: u8,
+        contract: ClipboardSyncDataContract,
+    },
+    /// Peer requested `CopyPasteCommand::OpenChannel (6)` to download our local image clip.
+    OpenChannelRequested { clip_id: u8 },
+    /// Peer responded to our `CopyPasteCommand::OpenChannel (6)` request.
+    OpenChannelResponded { result: CopyPasteResultCode },
 }
 
 /// Builds `CopyPasteCommand::Notify (0xFF)` (`ProtoDataHelper.MakeNotifyCopyPacket`).
@@ -126,21 +137,48 @@ impl<B: ClipboardBackend> ClipboardEngine<B> {
         self.current_local_clip.as_ref()
     }
 
+    pub fn last_remote_sequence(&self) -> Option<u8> {
+        self.last_remote_sequence
+    }
+
+    pub fn mark_remote_sequence(&mut self, seq: u8) {
+        self.last_remote_sequence = Some(seq);
+    }
+
     /// Registers a local clipboard update, returning the BLE LTV `CopyPasteHandler`
     /// and the MCF `NOTIFY (0xFF)` command for already-connected peers.
     pub fn on_local_copy(
         &mut self,
         content: ClipboardContent,
     ) -> Result<(CopyPasteHandler, Command), ClipboardError> {
-        let (clip_type, contract) = match content {
+        let (clip_type, contract, image_payload) = match content {
             ClipboardContent::Text(t) => (
                 CopyPasteClipDataType::Text,
                 ClipboardSyncDataContract::new_text(&self.local_bt_mac, t),
+                None,
             ),
             ClipboardContent::Html { text, html } => (
                 CopyPasteClipDataType::Html,
                 ClipboardSyncDataContract::new_html(&self.local_bt_mac, text, html),
+                None,
             ),
+            ClipboardContent::Image {
+                file_name, bytes, ..
+            } => {
+                let uri = format!("file:///linux-clip/{file_name}");
+                let len = bytes.len() as i64;
+                let contract = ClipboardSyncDataContract::new_image(
+                    &self.local_bt_mac,
+                    uri.clone(),
+                    file_name.clone(),
+                    len,
+                );
+                (
+                    CopyPasteClipDataType::Uri,
+                    contract,
+                    Some((uri, file_name, bytes)),
+                )
+            }
         };
         let gzip_metadata = contract.to_gzip_bytes()?;
         let seq = self.next_sequence;
@@ -151,6 +189,7 @@ impl<B: ClipboardBackend> ClipboardEngine<B> {
             clip_type,
             contract,
             gzip_metadata,
+            image_payload,
             created_at: Instant::now(),
         };
         let ble_handler = entry.ble_handler();
@@ -158,8 +197,22 @@ impl<B: ClipboardBackend> ClipboardEngine<B> {
         Ok((ble_handler, build_notify_command()))
     }
 
+    /// Applies a downloaded Phase 2 remote image directly to the local clipboard backend.
+    pub fn apply_remote_image(
+        &self,
+        file_name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), ClipboardError> {
+        let mime = image_mime_for_file_name(file_name).to_string();
+        self.backend.set_content(&ClipboardContent::Image {
+            mime,
+            file_name: file_name.to_string(),
+            bytes,
+        })
+    }
+
     /// Mirrors `CopyPasteUtils.ProcessCopyEvent`: if a remote BLE `CopyPasteHandler`
-    /// announces inline-eligible `TEXT`/`HTML` (`!is_metadata_exceed`), returns a
+    /// announces `TEXT`, `HTML`, or `IMAGE` (`!is_metadata_exceed`), returns a
     /// `GET_CLIP_METADATA` request `Command`.
     pub fn on_remote_ble_event(&mut self, handler: &CopyPasteHandler) -> Option<Command> {
         if self.last_remote_sequence == Some(handler.sequence_number) {
@@ -168,7 +221,11 @@ impl<B: ClipboardBackend> ClipboardEngine<B> {
         if !handler.flag.is_metadata_exceed
             && matches!(
                 handler.clip_data_type,
-                CopyPasteClipDataType::Text | CopyPasteClipDataType::Html
+                CopyPasteClipDataType::Text
+                    | CopyPasteClipDataType::Html
+                    | CopyPasteClipDataType::Uri
+                    | CopyPasteClipDataType::Image
+                    | CopyPasteClipDataType::UriList
             )
         {
             self.last_remote_sequence = Some(handler.sequence_number);
@@ -204,6 +261,21 @@ impl<B: ClipboardBackend> ClipboardEngine<B> {
                     }
                 }
                 Ok(Vec::new())
+            }
+            (CopyPasteCommand::OpenChannel, CommandType::Request) => {
+                let clip_id = *cmd
+                    .payload
+                    .first()
+                    .ok_or(ClipboardError::InvalidPayload("OPEN_CHANNEL req missing clip_id"))?;
+                Ok(vec![ClipboardAction::OpenChannelRequested { clip_id }])
+            }
+            (CopyPasteCommand::OpenChannel, CommandType::Response) => {
+                let code = *cmd
+                    .payload
+                    .first()
+                    .ok_or(ClipboardError::InvalidPayload("OPEN_CHANNEL resp missing result"))?;
+                let result = CopyPasteResultCode::try_from(code)?;
+                Ok(vec![ClipboardAction::OpenChannelResponded { result }])
             }
             (CopyPasteCommand::Notify, CommandType::Notify) => {
                 debug!("received CopyPasteCommand::Notify (0xFF); awaiting BLE/adv sequence or clip_id");
@@ -263,6 +335,22 @@ impl<B: ClipboardBackend> ClipboardEngine<B> {
         match result {
             CopyPasteResultCode::MetadataSuccess => {
                 let contract = ClipboardSyncDataContract::from_gzip_bytes(body)?;
+                let is_image_file = contract.clip_type.eq_ignore_ascii_case(TYPE_IMAGE)
+                    || (contract.clip_type.eq_ignore_ascii_case(crate::contract::TYPE_FILE)
+                        && contract.files.first().is_some_and(|f| {
+                            let n = f.file_name.to_ascii_lowercase();
+                            n.ends_with(".png")
+                                || n.ends_with(".jpg")
+                                || n.ends_with(".jpeg")
+                                || n.ends_with(".webp")
+                                || n.ends_with(".gif")
+                        }));
+                if is_image_file {
+                    return Ok(vec![ClipboardAction::RemoteImageAvailable {
+                        clip_id,
+                        contract,
+                    }]);
+                }
                 let content = if contract.clip_type.eq_ignore_ascii_case(TYPE_HTML) {
                     ClipboardContent::Html {
                         text: contract.text.clone().unwrap_or_default(),
@@ -271,7 +359,7 @@ impl<B: ClipboardBackend> ClipboardEngine<B> {
                 } else if contract.clip_type.eq_ignore_ascii_case(TYPE_TEXT) {
                     ClipboardContent::Text(contract.text.clone().unwrap_or_default())
                 } else {
-                    warn!(clip_type = %contract.clip_type, "skipping non-text/html clip in Phase 1");
+                    warn!(clip_type = %contract.clip_type, "skipping unsupported clip type");
                     return Ok(Vec::new());
                 };
                 self.backend.set_content(&content)?;

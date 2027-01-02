@@ -50,6 +50,8 @@ pub struct AuthSession {
     config: AuthConfig,
     ecdh: EcdhKeyPair,
     local_pub_spki: Vec<u8>,
+    local_channels: Vec<String>,
+    peer_channels: Vec<String>,
     status: AuthStatus,
     peer_bt_mac: Option<[u8; 6]>,
     session_secret: Option<[u8; 32]>,
@@ -57,16 +59,26 @@ pub struct AuthSession {
 
 impl AuthSession {
     pub fn new(config: AuthConfig) -> Self {
+        Self::with_channels(config, Vec::new())
+    }
+
+    pub fn with_channels(config: AuthConfig, local_channels: Vec<String>) -> Self {
         let ecdh = EcdhKeyPair::generate();
         let local_pub_spki = ecdh.public_key_spki();
         Self {
             config,
             ecdh,
             local_pub_spki,
+            local_channels,
+            peer_channels: Vec::new(),
             status: AuthStatus::Unauthenticated,
             peer_bt_mac: None,
             session_secret: None,
         }
+    }
+
+    pub fn peer_channels(&self) -> &[String] {
+        &self.peer_channels
     }
 
     pub fn status(&self) -> AuthStatus {
@@ -121,7 +133,7 @@ impl AuthSession {
             address: self.config.local_bt_mac.to_vec(),
             nonce: self.local_pub_spki.clone(),
             hash: Vec::new(),
-            channel: Vec::new(),
+            channel: self.local_channels.clone(),
             support_tcp_keep: self.config.support_tcp_keep,
             scpm_revision_number: Some(self.config.scpm_revision),
             member_id: self.config.member_id,
@@ -195,6 +207,9 @@ impl AuthSession {
 
         match kind {
             AuthCommandKind::AuthInitiate => {
+                if !auth_cmd.channel.is_empty() {
+                    self.peer_channels = auth_cmd.channel.clone();
+                }
                 let peer_mac = parse_peer_mac(&auth_cmd.address)?;
                 if !allowed_peer(&peer_mac) {
                     return Err(TransportError::AuthFailed("peer BT MAC not registered in account".into()));

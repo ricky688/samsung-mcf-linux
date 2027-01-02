@@ -53,12 +53,14 @@ pub async fn run_bt_scan(keys_path: &Path, timeout_secs: u64) -> Result<()> {
 
 /// Runs an idle-bounded clipboard session over any authenticated `McfConnection` (TCP or RFCOMM).
 /// Returns `(served_local_clip, applied_remote_clip)`.
+#[allow(clippy::too_many_arguments)]
 pub async fn serve_authenticated_session<B, S>(
     engine: &mut ClipboardEngine<B>,
     conn: &mut McfConnection<S>,
     peer_label: &str,
     idle_secs: u64,
     user_fingerprint: Option<&str>,
+    auth_config: AuthConfig,
     log_actions: fn(&[ClipboardAction]),
 ) -> (bool, bool)
 where
@@ -69,7 +71,10 @@ where
     let mut served_local_clip = false;
     let mut applied_remote_clip = false;
     loop {
-        let wait_secs = if served_local_clip || applied_remote_clip {
+        let local_is_image = engine
+            .current_local_clip()
+            .is_some_and(|c| c.image_payload.is_some());
+        let wait_secs = if applied_remote_clip || (served_local_clip && !local_is_image) {
             1
         } else {
             idle_secs
@@ -81,14 +86,43 @@ where
         .await
         {
             Ok(Ok(actions)) => {
+                log_actions(&actions);
                 for a in &actions {
                     match a {
                         ClipboardAction::SendCommand(_) => served_local_clip = true,
                         ClipboardAction::RemoteClipApplied { .. } => applied_remote_clip = true,
+                        ClipboardAction::RemoteImageAvailable { clip_id, contract } => {
+                            match crate::cmd_clip_media::download_remote_image(
+                                engine,
+                                conn,
+                                &mut next_seq,
+                                *clip_id,
+                                contract,
+                                auth_config.clone(),
+                            )
+                            .await
+                            {
+                                Ok(()) => applied_remote_clip = true,
+                                Err(e) => warn!(peer = %peer_label, error = %e, "Remote image download failed"),
+                            }
+                        }
+                        ClipboardAction::OpenChannelRequested { clip_id } => {
+                            match crate::cmd_clip_media::upload_local_image(
+                                engine,
+                                conn,
+                                &mut next_seq,
+                                *clip_id,
+                                auth_config.clone(),
+                            )
+                            .await
+                            {
+                                Ok(()) => served_local_clip = true,
+                                Err(e) => warn!(peer = %peer_label, error = %e, "Local image upload failed"),
+                            }
+                        }
                         _ => {}
                     }
                 }
-                log_actions(&actions);
             }
             Ok(Err(e)) => {
                 info!(peer = %peer_label, error = %e, "Peer session closed");
@@ -117,8 +151,11 @@ pub async fn pull_remote_clip_via_rfcomm<B: ClipboardBackend>(
     engine: &mut ClipboardEngine<B>,
     log_actions: fn(&[ClipboardAction]),
 ) -> bool {
+    if engine.last_remote_sequence() == Some(clip_seq) {
+        return false;
+    }
     info!(peer = %peer_mac, clip_seq, "BLE CopyPaste event detected -> opening on-demand RFCOMM");
-    let mut conn = match rf_srv.connect_and_auth(peer_mac, config, allowed_peer).await {
+    let mut conn = match rf_srv.connect_and_auth(peer_mac, config.clone(), allowed_peer).await {
         Ok(c) => c,
         Err(e) => {
             warn!(peer = %peer_mac, error = %e, "On-demand RFCOMM connect/auth failed");
@@ -142,9 +179,27 @@ pub async fn pull_remote_clip_via_rfcomm<B: ClipboardBackend>(
     {
         Ok(Ok(actions)) => {
             log_actions(&actions);
-            actions
+            let mut ok = actions
                 .iter()
-                .any(|a| matches!(a, ClipboardAction::RemoteClipApplied { .. }))
+                .any(|a| matches!(a, ClipboardAction::RemoteClipApplied { .. }));
+            for a in &actions {
+                if let ClipboardAction::RemoteImageAvailable { clip_id, contract } = a {
+                    match crate::cmd_clip_media::download_remote_image(
+                        engine,
+                        &mut conn,
+                        &mut seq,
+                        *clip_id,
+                        contract,
+                        config.clone(),
+                    )
+                    .await
+                    {
+                        Ok(()) => ok = true,
+                        Err(e) => warn!(peer = %peer_mac, error = %e, "Remote image download failed"),
+                    }
+                }
+            }
+            ok
         }
         Ok(Err(e)) => {
             warn!(peer = %peer_mac, error = %e, "RFCOMM pull failed");
@@ -155,6 +210,9 @@ pub async fn pull_remote_clip_via_rfcomm<B: ClipboardBackend>(
             false
         }
     };
+    if applied {
+        engine.mark_remote_sequence(clip_seq);
+    }
     conn.shutdown().await;
     drop(conn);
     rf_srv.disconnect_peer(peer_mac).await;

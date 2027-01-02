@@ -83,6 +83,7 @@ pub fn build_p2p_offer_ap_info(tcp_port: u16, role: i32) -> ApInfo {
         role,
         array: None,
         net_array: Some(vec![avail]),
+        ..Default::default()
     }
 }
 
@@ -146,6 +147,7 @@ pub fn detect_p2p_interface_ap_info(p2p_iface: &str, tcp_port: u16, role: i32) -
         role,
         array: Some(vec![net_info]),
         net_array: None,
+        ..Default::default()
     })
 }
 
