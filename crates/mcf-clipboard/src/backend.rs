@@ -73,14 +73,25 @@ fn normalize_image_for_paste(mime: &str, bytes: &[u8]) -> (String, Vec<u8>) {
             None
         }
     };
-    if let Some(png) = try_pipe("magick", &["-", "-define", "png:compression-level=1", "png:-"])
-        .or_else(|| try_pipe("convert", &["-", "-define", "png:compression-level=1", "png:-"]))
-        .or_else(|| {
-            try_pipe(
-                "ffmpeg",
-                &["-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-f", "image2pipe", "-vcodec", "png", "pipe:1"],
-            )
-        })
+    if let Some(png) = try_pipe(
+        "ffmpeg",
+        &[
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            "pipe:0",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "-compression_level",
+            "1",
+            "pipe:1",
+        ],
+    )
+    .or_else(|| try_pipe("magick", &["-", "-define", "png:compression-level=1", "png:-"]))
+    .or_else(|| try_pipe("convert", &["-", "-define", "png:compression-level=1", "png:-"]))
     {
         return ("image/png".to_string(), png);
     }
